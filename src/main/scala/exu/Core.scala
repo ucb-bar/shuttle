@@ -934,7 +934,15 @@ class ShuttleCore(tile: ShuttleTile, edge: TLEdgeOut)(implicit p: Parameters) ex
   for (t <- floatTypes) {
     val tag = com_fp_divsqrt_ctrl.typeTagOut
     val divSqrt = Module(new hardfloat.DivSqrtRecFN_small(t.exp, t.sig, 0))
-    divSqrt.io.inValid := com_uops_reg(0).valid && tag === typeTag(t).U && com_fp_divsqrt_valid && !divSqrt_val
+    // Only start the divider for an instruction that actually retires this cycle. An fdiv/fsqrt that reaches
+    // commit carrying an exception/interrupt, a replay, or a kill is not retired (no fsboard reservation), but
+    // used to be issued anyway; its result then landed in f[rd] during the trap handler with no reservation
+    // (assert(!fsboard(ll_fp_waddr)) in simulation, silent register corruption in hardware). This is the
+    // retire condition (see com_retire): the integer divider below only checks xcpt because its req/ready
+    // handshake stalls commit (no double issue on replay); this unit has no such handshake, so replay and
+    // kill must be excluded explicitly.
+    divSqrt.io.inValid := com_uops_reg(0).valid && tag === typeTag(t).U && com_fp_divsqrt_valid && !divSqrt_val &&
+      !com_uops(0).bits.xcpt && !com_uops(0).bits.needs_replay && !kill_com(0)
     divSqrt.io.sqrtOp := com_fp_divsqrt_ctrl.sqrt
     divSqrt.io.a := maxType.unsafeConvert(com_uops_reg(0).bits.fdivin.in1, t)
     divSqrt.io.b := maxType.unsafeConvert(com_uops_reg(0).bits.fdivin.in2, t)
@@ -1043,7 +1051,7 @@ class ShuttleCore(tile: ShuttleTile, edge: TLEdgeOut)(implicit p: Parameters) ex
       csr.io.pc := io_v.com.pc
       csr.io.retire := io_v.com.retire_late
       csr.io.inst(0) := io_v.com.inst
-      when (io_v.com.xcpt && !(com_uops_reg(0).valid && com_uops(0).bits.xcpt)) {
+      when (io_v.com.xcpt) {
         csr.io.exception := true.B
         csr.io.tval := io_v.com.tval
         csr.io.cause := io_v.com.cause
@@ -1387,8 +1395,8 @@ class ShuttleCore(tile: ShuttleTile, edge: TLEdgeOut)(implicit p: Parameters) ex
     io.vector.get.resp.ready := Mux(io.vector.get.resp.bits.fp,
       !fp_load_val && !(divSqrt_val && divSqrt_wdata.valid),
       ll_arb.io.in(3).ready)
-    when (!fp_load_val && (!divSqrt_val && divSqrt_wdata.valid)) {
-      ll_fp_wval := io.vector.get.resp.valid && io.vector.get.resp.bits.fp
+    when (io.vector.get.resp.fire && io.vector.get.resp.bits.fp) {
+      ll_fp_wval :=  true.B
       ll_fp_wdata := recode(io.vector.get.resp.bits.data, io.vector.get.resp.bits.size - typeTagWbOffset)
       ll_fp_waddr := io.vector.get.resp.bits.rd
     }
