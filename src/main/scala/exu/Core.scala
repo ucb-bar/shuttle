@@ -224,7 +224,7 @@ class ShuttleCore(tile: ShuttleTile, edge: TLEdgeOut)(implicit p: Parameters) ex
         l.bits.fp_ctrl.swap12 := false.B
         l.bits.fp_ctrl.toint := true.B
         l.bits.fp_ctrl.typeTagIn := I
-        l.bits.fp_ctrl.typeTagOut := Mux(rrd_vcfg.get.vtype.vsew === 3.U, D, S)
+        l.bits.fp_ctrl.typeTagOut := D
       }
     }
   }
@@ -248,7 +248,8 @@ class ShuttleCore(tile: ShuttleTile, edge: TLEdgeOut)(implicit p: Parameters) ex
     val sfence = ctrl.mem && ctrl.mem_cmd === M_SFENCE
     val system_insn = uop.system_insn
 
-    rrd_uops(i).bits.flush_pipe := sfence || system_insn || (csr_wen && csr.io.decode(i).write_flush)
+    // fence.i: refetch pc+4 so younger, possibly stale instructions do not retire
+    rrd_uops(i).bits.flush_pipe := sfence || system_insn || ctrl.fence_i || (csr_wen && csr.io.decode(i).write_flush)
 
     rrd_illegal_insn(i) := (!ctrl.legal ||
       (ctrl.fp && fp_illegal) ||
@@ -371,10 +372,10 @@ class ShuttleCore(tile: ShuttleTile, edge: TLEdgeOut)(implicit p: Parameters) ex
     val rd_data_hazard  = (rd_older_hazard || rd_same_hazard) && ctrl.wxd && rd =/= 0.U
 
     // Detect FP hazards in the same packet here, to avoid partial stalls of the packet in EX
-    val frs1_same_hazard = (i == 0).B && rrd_uops.take(i).map { u => u.valid && u.bits.ctrl.wfd && u.bits.rd === rs1 }.orR && ctrl.rfs1
-    val frs2_same_hazard = (i == 0).B && rrd_uops.take(i).map { u => u.valid && u.bits.ctrl.wfd && u.bits.rd === rs2 }.orR && ctrl.rfs2
-    val frs3_same_hazard = (i == 0).B && rrd_uops.take(i).map { u => u.valid && u.bits.ctrl.wfd && u.bits.rd === rs3 }.orR && ctrl.rfs3
-    val frd_same_hazard  = (i == 0).B && rrd_uops.take(i).map { u => u.valid && u.bits.ctrl.wfd && u.bits.rd === rd  }.orR && ctrl.wfd
+    val frs1_same_hazard = rrd_uops.take(i).map { u => u.valid && u.bits.ctrl.wfd && u.bits.rd === rs1 }.orR && ctrl.rfs1
+    val frs2_same_hazard = rrd_uops.take(i).map { u => u.valid && u.bits.ctrl.wfd && u.bits.rd === rs2 }.orR && ctrl.rfs2
+    val frs3_same_hazard = rrd_uops.take(i).map { u => u.valid && u.bits.ctrl.wfd && u.bits.rd === rs3 }.orR && ctrl.rfs3
+    val frd_same_hazard  = rrd_uops.take(i).map { u => u.valid && u.bits.ctrl.wfd && u.bits.rd === rd  }.orR && ctrl.wfd
 
     rrd_stall_data(i) := (rs1_data_hazard || rs2_data_hazard || rd_data_hazard || frs1_same_hazard || frs2_same_hazard || frs3_same_hazard || frd_same_hazard)
     rrd_uops(i).bits.uses_memalu := rrd_uops(i).bits.uses_alu && ((rs1_w0_hit && rs1_can_forward_from_x_p0) || (rs2_w0_hit && rs2_can_forward_from_x_p0)) && enableMemALU.B && !sfb_shadow
@@ -934,7 +935,15 @@ class ShuttleCore(tile: ShuttleTile, edge: TLEdgeOut)(implicit p: Parameters) ex
   for (t <- floatTypes) {
     val tag = com_fp_divsqrt_ctrl.typeTagOut
     val divSqrt = Module(new hardfloat.DivSqrtRecFN_small(t.exp, t.sig, 0))
-    divSqrt.io.inValid := com_uops_reg(0).valid && tag === typeTag(t).U && com_fp_divsqrt_valid && !divSqrt_val
+    // Only start the divider for an instruction that actually retires this cycle. An fdiv/fsqrt that reaches
+    // commit carrying an exception/interrupt, a replay, or a kill is not retired (no fsboard reservation), but
+    // used to be issued anyway; its result then landed in f[rd] during the trap handler with no reservation
+    // (assert(!fsboard(ll_fp_waddr)) in simulation, silent register corruption in hardware). This is the
+    // retire condition (see com_retire): the integer divider below only checks xcpt because its req/ready
+    // handshake stalls commit (no double issue on replay); this unit has no such handshake, so replay and
+    // kill must be excluded explicitly.
+    divSqrt.io.inValid := com_uops_reg(0).valid && tag === typeTag(t).U && com_fp_divsqrt_valid && !divSqrt_val &&
+      !com_uops(0).bits.xcpt && !com_uops(0).bits.needs_replay && !kill_com(0)
     divSqrt.io.sqrtOp := com_fp_divsqrt_ctrl.sqrt
     divSqrt.io.a := maxType.unsafeConvert(com_uops_reg(0).bits.fdivin.in1, t)
     divSqrt.io.b := maxType.unsafeConvert(com_uops_reg(0).bits.fdivin.in2, t)
@@ -1043,7 +1052,7 @@ class ShuttleCore(tile: ShuttleTile, edge: TLEdgeOut)(implicit p: Parameters) ex
       csr.io.pc := io_v.com.pc
       csr.io.retire := io_v.com.retire_late
       csr.io.inst(0) := io_v.com.inst
-      when (io_v.com.xcpt && !(com_uops_reg(0).valid && com_uops(0).bits.xcpt)) {
+      when (io_v.com.xcpt) {
         csr.io.exception := true.B
         csr.io.tval := io_v.com.tval
         csr.io.cause := io_v.com.cause
@@ -1382,8 +1391,8 @@ class ShuttleCore(tile: ShuttleTile, edge: TLEdgeOut)(implicit p: Parameters) ex
     io.vector.get.resp.ready := Mux(io.vector.get.resp.bits.fp,
       !fp_load_val && !(divSqrt_val && divSqrt_wdata.valid),
       ll_arb.io.in(3).ready)
-    when (!fp_load_val && (!divSqrt_val && divSqrt_wdata.valid)) {
-      ll_fp_wval := io.vector.get.resp.valid && io.vector.get.resp.bits.fp
+    when (io.vector.get.resp.fire && io.vector.get.resp.bits.fp) {
+      ll_fp_wval :=  true.B
       ll_fp_wdata := recode(io.vector.get.resp.bits.data, io.vector.get.resp.bits.size - typeTagWbOffset)
       ll_fp_waddr := io.vector.get.resp.bits.rd
     }
