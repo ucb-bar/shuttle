@@ -423,6 +423,39 @@ class ShuttleCore(tile: ShuttleTile, edge: TLEdgeOut)(implicit p: Parameters) ex
   // rrd_stall's terms per lane, bit i = rrdStallTerms(i), for the +opu_trace printf
   val rrdStallTerms = Seq("data", "fence", "rocc", "pipe0", "mem", "vcfg", "brjmp", "older", "csr", "ex", "trace", "step_drain", "step_lane")
   val rrd_stall_why = Wire(Vec(retireWidth, UInt(rrdStallTerms.size.W)))
+  // ops that only pipe 0 executes, vector instructions aside
+  def pipe0OnlyExceptVec(uop: ShuttleUOP): Bool = (uop.system_insn
+      || (uop.sfb_shadow && (!uop.uses_alu || uop.uses_brjmp))
+      || (uop.sfb_shadow && !uop.rvc)
+      || uop.sfb_br
+      || (shuttleParams.vector.map(_.issueVConfig).getOrElse(false).B && uop.sets_vcfg)
+      || uop.ctrl.fence
+      || uop.ctrl.amo
+      || uop.ctrl.fence_i
+      || uop.csr_en
+      || uop.sfence
+      || uop.ctrl.csr =/= CSR.N
+      || uop.xcpt
+      || uop.ctrl.mul
+      || uop.ctrl.div
+      || uop.ctrl.rocc
+      || uop.uses_fp
+    )
+  // vectorIssueLane1: lane 1's vector instruction issues beside lane 0's op when
+  // that one is a plain integer op (ALU, branch, jump). The vector unit takes the
+  // instruction at commit with no way to cancel it there, so lane 0 must be unable
+  // to replay, trap or flush at commit (no memory or pipe-0-only op); it mustn't set
+  // the vconfig the instruction reads; and the instruction mustn't touch an f
+  // register (only pipe 0 has the FP regfile's ports). A lane-1 vector instruction
+  // that traps at commit is replayed instead, so it traps from lane 0.
+  val vecLane1 = shuttleParams.vectorIssueLane1 && usingVector && retireWidth > 1
+  val vcfgPairs = shuttleParams.vcfgPairs && usingVector && retireWidth > 1
+  val rrd_vec_lane1 = if (vecLane1) {
+    val u0 = rrd_uops(0).bits
+    val u1 = rrd_uops(1).bits
+    rrd_uops(0).valid && !pipe0OnlyExceptVec(u0) && !u0.ctrl.vec && !u0.ctrl.mem && !u0.sets_vcfg &&
+      u1.ctrl.vec && !pipe0OnlyExceptVec(u1) && !u1.ctrl.rfs1 && !u1.ctrl.wfd
+  } else false.B
   for (i <- 0 until retireWidth) {
     val uop = rrd_uops(i).bits
     val ctrl = uop.ctrl
@@ -432,24 +465,7 @@ class ShuttleCore(tile: ShuttleTile, edge: TLEdgeOut)(implicit p: Parameters) ex
       (ex_bsy || mem_bsy || com_bsy || isboard_bsy || fsboard_bsy || !io.dmem.ordered || io.rocc.busy || vec_bsy))
     val rrd_rocc_stall = (i == 0).B && ctrl.rocc && !io.rocc.cmd.ready
     val brjmp = uop.uses_brjmp || uop.next_pc.valid
-    val is_pipe0 = (uop.system_insn
-      || (uop.sfb_shadow && (!uop.uses_alu || uop.uses_brjmp))
-      || (uop.sfb_shadow && !uop.rvc)
-      || uop.sfb_br
-      || ctrl.vec
-      || (shuttleParams.vector.map(_.issueVConfig).getOrElse(false).B && uop.sets_vcfg)
-      || ctrl.fence
-      || ctrl.amo
-      || ctrl.fence_i
-      || uop.csr_en
-      || uop.sfence
-      || ctrl.csr =/= CSR.N
-      || uop.xcpt
-      || ctrl.mul
-      || ctrl.div
-      || ctrl.rocc
-      || uop.uses_fp
-    )
+    val is_pipe0 = pipe0OnlyExceptVec(uop) || (ctrl.vec && !((i == 1).B && rrd_vec_lane1))
     val is_youngest = uop.xcpt || uop.csr_en || uop.system_insn
     val stall_terms = Seq(
       (rrd_stall_data(i))                      ,
@@ -457,7 +473,7 @@ class ShuttleCore(tile: ShuttleTile, edge: TLEdgeOut)(implicit p: Parameters) ex
       (rrd_rocc_stall)                         ,
       (is_pipe0 && (i != 0).B)                 ,
       (rrd_found_mem && ctrl.mem)              ,
-      (rrd_found_setvcfg && uop.sets_vcfg)     ,
+      (rrd_found_setvcfg && uop.sets_vcfg && !vcfgPairs.B),
       (rrd_found_brjmp && brjmp)               ,
       (stall_due_to_older)                     ,
       (csr.io.csr_stall)                       ,
@@ -531,39 +547,56 @@ class ShuttleCore(tile: ShuttleTile, edge: TLEdgeOut)(implicit p: Parameters) ex
   val ex_fcsr_data_hazard = ex_uops_reg(0).valid && ex_uops_reg(0).bits.csr_en && (fsboard_bsy || mem_bsy || com_bsy)
 
   val ex_setvcfg_valid = ex_uops_reg.map(r => r.valid && r.bits.sets_vcfg)
-  val ex_setvcfg_uop = Mux1H(ex_setvcfg_valid, ex_uops_reg).bits
-  val ex_new_vl = if (usingVector) {
+  // A vconfig-setting instruction's new vconfig, from `cur` (the one it sees), and
+  // the value its rd gets (the new vl, or tn/tm/tk for sf.msettn/m/k)
+  def vcfgStep(uop: ShuttleUOP, cur: VConfig): (VConfig, UInt) = {
     // sf.msetmtype (real Zvt): rs1[1:0] is the vtwiden code, rs2 is vsew<<3|altfmt<<8
     // -- pack them into the same vtype-embedded immediate layout VType.fromUInt
     // already expects from vsetvli's own immediate/rs2 forms (see MatrixConfig
     // .msetmtypeNewType's comment, and RocketCore.scala's mirror of this).
     // sf.msetmtypei packs the same fields into immediate bits instead of
     // registers (see MatrixConfig.msetmtypeiNewType).
-    val ex_is_msetmtype = usingMatrix.B && MatrixConfig.isMsetmtype(ex_setvcfg_uop.inst)
-    val ex_is_msetmtypei = usingMatrix.B && MatrixConfig.isMsetmtypei(ex_setvcfg_uop.inst)
-    val ex_new_vtype = VType.fromUInt(MuxCase(ex_setvcfg_uop.rs2_data, Seq(
-      ex_is_msetmtype                -> MatrixConfig.msetmtypeNewType(ex_setvcfg_uop.rs1_data, ex_setvcfg_uop.rs2_data),
-      ex_is_msetmtypei                -> MatrixConfig.msetmtypeiNewType(ex_setvcfg_uop.inst),
-      ex_setvcfg_uop.inst(31,30).andR -> ex_setvcfg_uop.inst(29,20),
-      !ex_setvcfg_uop.inst(31)        -> ex_setvcfg_uop.inst(30,20))))
-    val ex_avl = Mux(ex_is_msetmtype || ex_is_msetmtypei, 0.U, Mux(ex_setvcfg_uop.ctrl.rxs1,
-      Mux(ex_setvcfg_uop.inst(19,15) === 0.U,
-        Mux(ex_setvcfg_uop.inst(11,7) === 0.U, ex_vcfg.get.bits.vl, ex_new_vtype.vlMax),
-        ex_setvcfg_uop.rs1_data,
+    val is_msetmtype = usingMatrix.B && MatrixConfig.isMsetmtype(uop.inst)
+    val is_msetmtypei = usingMatrix.B && MatrixConfig.isMsetmtypei(uop.inst)
+    val new_vtype = VType.fromUInt(MuxCase(uop.rs2_data, Seq(
+      is_msetmtype                -> MatrixConfig.msetmtypeNewType(uop.rs1_data, uop.rs2_data),
+      is_msetmtypei               -> MatrixConfig.msetmtypeiNewType(uop.inst),
+      uop.inst(31,30).andR        -> uop.inst(29,20),
+      !uop.inst(31)               -> uop.inst(30,20))))
+    val avl = Mux(is_msetmtype || is_msetmtypei, 0.U, Mux(uop.ctrl.rxs1,
+      Mux(uop.inst(19,15) === 0.U,
+        Mux(uop.inst(11,7) === 0.U, cur.vl, new_vtype.vlMax),
+        uop.rs1_data,
       ),
-      ex_setvcfg_uop.inst(19,15)))
+      uop.inst(19,15)))
 
-    val ex_std_vl = ex_new_vtype.vl(ex_avl, ex_vcfg.get.bits.vl, false.B, false.B, false.B)
+    val std_vl = new_vtype.vl(avl, cur.vl, false.B, false.B, false.B)
     // sf.msettn/m/k update tn/tm/tk of the current vconfig; rd gets the new value
-    val ex_is_mcfg = MatrixConfig.isCfg(ex_setvcfg_uop.inst) && usingMatrix.B
-    val (ex_mcfg, ex_mcfg_rd) = MatrixConfig.update(ex_setvcfg_uop.inst, ex_setvcfg_uop.rs1_data, ex_vcfg.get.bits)
-    val ex_new_vl = Mux(ex_is_mcfg, ex_mcfg_rd, ex_std_vl)
-    when (ex_setvcfg_valid.orR) {
-      ex_vcfg_out.get.bits.vtype := ex_new_vtype
-      ex_vcfg_out.get.bits.vl := ex_std_vl
-      when (ex_is_mcfg) { ex_vcfg_out.get.bits := ex_mcfg }
+    val is_mcfg = MatrixConfig.isCfg(uop.inst) && usingMatrix.B
+    val (mcfg, mcfg_rd) = MatrixConfig.update(uop.inst, uop.rs1_data, cur)
+    val res = WireInit(cur)
+    res.vtype := new_vtype
+    res.vl := std_vl
+    when (is_mcfg) { res := mcfg }
+    (res, Mux(is_mcfg, mcfg_rd, std_vl))
+  }
+  // per lane: the rd value of its vconfig-setting instruction
+  val ex_new_vls: Option[Seq[UInt]] = if (usingVector) {
+    if (vcfgPairs) {
+      // in lane order, each from the vconfig the older ones in the bundle left
+      var cur = ex_vcfg.get.bits
+      val vls = (0 until retireWidth).map { i =>
+        val (nxt, vl) = vcfgStep(ex_uops_reg(i).bits, cur)
+        cur = Mux(ex_setvcfg_valid(i), nxt, cur)
+        vl
+      }
+      when (ex_setvcfg_valid.orR) { ex_vcfg_out.get.bits := cur }
+      Some(vls)
+    } else {
+      val (nxt, vl) = vcfgStep(Mux1H(ex_setvcfg_valid, ex_uops_reg).bits, ex_vcfg.get.bits)
+      when (ex_setvcfg_valid.orR) { ex_vcfg_out.get.bits := nxt }
+      Some(Seq.fill(retireWidth)(vl))
     }
-    Some(ex_new_vl)
   } else {
     None
   }
@@ -593,15 +626,18 @@ class ShuttleCore(tile: ShuttleTile, edge: TLEdgeOut)(implicit p: Parameters) ex
   io.dmem.s1_kill := false.B
   io.dmem.s2_kill := false.B
 
+  // the vector instruction in ex: lane 0's, or lane 1's (vectorIssueLane1)
+  val ex_vec_lane1 = if (vecLane1) ex_uops_reg(1).valid && ex_uops_reg(1).bits.ctrl.vec else false.B
+  val ex_vec_uop = if (vecLane1) Mux(ex_vec_lane1, ex_uops_reg(1), ex_uops_reg(0)) else ex_uops_reg(0)
   io.vector.foreach { v =>
     v.status := csr.io.status
     v.satp := csr.io.ptbr
-    v.ex.valid := ex_uops_reg(0).valid && (ex_uops_reg(0).bits.ctrl.vec || shuttleParams.vector.get.issueVConfig.B && ex_uops_reg(0).bits.sets_vcfg) && !ex_uops_reg(0).bits.xcpt
+    v.ex.valid := ex_vec_uop.valid && (ex_vec_uop.bits.ctrl.vec || shuttleParams.vector.get.issueVConfig.B && ex_vec_uop.bits.sets_vcfg) && !ex_vec_uop.bits.xcpt
     v.ex.vconfig := ex_vcfg.get.bits
     v.ex.vstart := Mux(mem_vcfg.get.valid || com_vcfg.get.valid || wb_vcfg.get.valid, 0.U, csr.io.vector.get.vstart)
     v.ex.fire := !ex_stall && !flush_rrd_ex
-    v.ex.uop := ex_uops_reg(0).bits
-    when (ex_uops_reg(0).bits.ctrl.rfs1) {
+    v.ex.uop := ex_vec_uop.bits
+    when (ex_vec_uop.bits.ctrl.rfs1) {  // lane 0's only
       v.ex.uop.rs1_data := fp_pipe.io.frs1_data
     }
   }
@@ -642,14 +678,14 @@ class ShuttleCore(tile: ShuttleTile, edge: TLEdgeOut)(implicit p: Parameters) ex
 
     mem_uops_reg(i).bits.wdata.valid := uop.uses_alu && !uop.uses_memalu && !uop.uses_latealu
     mem_uops_reg(i).bits.wdata.bits := Mux(uop.sets_vcfg && !uop.xcpt,
-      ex_new_vl.getOrElse(alu.io.out),
+      ex_new_vls.map(_(i)).getOrElse(alu.io.out),
       alu.io.out)
     mem_uops_reg(i).bits.taken := alu.io.cmp_out
 
     ex_bypasses(i).valid := ex_uops_reg(i).valid && ctrl.wxd
     ex_bypasses(i).dst := uop.rd
     ex_bypasses(i).can_bypass := uop.uses_alu && !uop.uses_memalu && !uop.uses_latealu && !uop.sfb_shadow
-    ex_bypasses(i).data := Mux(uop.sets_vcfg, ex_new_vl.getOrElse(alu.io.out), alu.io.out)
+    ex_bypasses(i).data := Mux(uop.sets_vcfg, ex_new_vls.map(_(i)).getOrElse(alu.io.out), alu.io.out)
 
     ex_dmem_addrs(i) := encodeVirtualAddress(uop.rs1_data, alu.io.adder_out)
 
@@ -831,7 +867,7 @@ class ShuttleCore(tile: ShuttleTile, edge: TLEdgeOut)(implicit p: Parameters) ex
         when (mem_uops_reg(i).valid) {
           when (mem_uops_reg(i).bits.ctrl.mem) { io.dmem.s1_kill := true.B }
           when (mem_uops_reg(i).bits.uses_fp) { fp_pipe.io.s1_kill := true.B }
-          when (mem_uops_reg(i).bits.ctrl.vec || shuttleParams.vector.map(_.issueVConfig).getOrElse(false).B && mem_uops_reg(0).bits.sets_vcfg) {
+          when (mem_uops_reg(i).bits.ctrl.vec || shuttleParams.vector.map(_.issueVConfig).getOrElse(false).B && mem_uops_reg(i).bits.sets_vcfg) {
             io.vector.foreach(_.mem.kill := true.B)
           }
         }
@@ -1019,6 +1055,10 @@ class ShuttleCore(tile: ShuttleTile, edge: TLEdgeOut)(implicit p: Parameters) ex
   io.trace.insns := csr.io.trace
   io.fcsr_rm := csr.io.fcsr_rm
 
+  // vectorIssueLane1: the vector instruction at commit is lane 1's. Its trap is
+  // replayed (below) so that it traps from lane 0 after lane 0's op retires
+  val com_vec_lane1 = if (vecLane1) com_uops_reg(1).valid && com_uops_reg(1).bits.ctrl.vec else false.B
+  val vec_com_trap = io.vector.map(v => v.com.xcpt && !com_vec_lane1).getOrElse(false.B)
   csr.io.vector.foreach { v =>
     val set_vcfg = (com_retire zip com_uops_reg).map { case (r,u) => r && u.bits.sets_vcfg }.orR
     v.set_vconfig.valid := set_vcfg
@@ -1028,11 +1068,11 @@ class ShuttleCore(tile: ShuttleTile, edge: TLEdgeOut)(implicit p: Parameters) ex
     v.set_vs_dirty := (com_retire zip com_uops_reg).map { case (r,u) => r && u.bits.ctrl.vec }.orR
 
     val io_v = io.vector.get
-    when (io_v.com.retire_late || io_v.com.xcpt) {
+    when (io_v.com.retire_late || vec_com_trap) {
       csr.io.pc := io_v.com.pc
       csr.io.retire := io_v.com.retire_late
       csr.io.inst(0) := io_v.com.inst
-      when (io_v.com.xcpt && !(com_uops_reg(0).valid && com_uops(0).bits.xcpt)) {
+      when (vec_com_trap && !(com_uops_reg(0).valid && com_uops(0).bits.xcpt)) {
         csr.io.exception := true.B
         csr.io.tval := io_v.com.tval
         csr.io.cause := io_v.com.cause
@@ -1118,8 +1158,15 @@ class ShuttleCore(tile: ShuttleTile, edge: TLEdgeOut)(implicit p: Parameters) ex
       }
     }
     when (io.vector.get.com.internal_replay) {
-      kill_com(0) := true.B
-      com_uops.tail.foreach(_.bits.needs_replay := true.B)
+      // the vector unit takes the instruction over (it retires late); the younger ones replay
+      val vec_lane = com_vec_lane1.asUInt
+      for (i <- 0 until retireWidth) {
+        when (i.U === vec_lane) { kill_com(i) := true.B }
+        when (i.U > vec_lane) { com_uops(i).bits.needs_replay := true.B }
+      }
+    }
+    if (vecLane1) when (io.vector.get.com.xcpt && com_vec_lane1) {
+      com_uops(1).bits.needs_replay := true.B
     }
   }
   for (i <- 1 until retireWidth) {
@@ -1197,7 +1244,7 @@ class ShuttleCore(tile: ShuttleTile, edge: TLEdgeOut)(implicit p: Parameters) ex
   }
 
   if (usingVector) {
-    when (io.vector.get.com.xcpt) {
+    when (vec_com_trap) {
       io.imem.redirect_val := true.B
       io.imem.redirect_flush := true.B
       io.imem.redirect_pc := csr.io.evec

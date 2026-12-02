@@ -32,7 +32,13 @@ case class ShuttleCoreParams(
   fetchWidth: Int = 4,
   debugROB: Boolean = false,
   vector: Option[ShuttleCoreVectorParams] = None,
-  enableTraceCoreIngress: Boolean = false
+  enableTraceCoreIngress: Boolean = false,
+  // a vector instruction may issue from lane 1 when lane 0 holds a plain integer
+  // op (ALU, branch or jump), not only from lane 0 (see Core.scala's rrd stage)
+  vectorIssueLane1: Boolean = false,
+  // two vconfig-setting instructions (vsetvl*, sf.msetmtype*, sf.msettn/m/k) may
+  // issue in the same cycle, the younger one updating the older one's result
+  vcfgPairs: Boolean = false
 ) extends CoreParams
 {
   require(Seq(4, 8, 16, 32).contains(fetchWidth))
