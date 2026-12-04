@@ -69,6 +69,24 @@ class WithShuttleFetchWidth(bytes: Int, location: HierarchicalLocation = InSubsy
   }
 })
 
+class WithShuttleVectorIssueLane1(location: HierarchicalLocation = InSubsystem) extends Config((site, here, up) => {
+  case TilesLocated(`location`) => up(TilesLocated(location), site) map {
+    case tp: ShuttleTileAttachParams => tp.copy(tileParams = tp.tileParams.copy(
+      core = tp.tileParams.core.copy(vectorIssueLane1 = true)
+    ))
+    case other => other
+  }
+})
+
+class WithShuttleVConfigPairs(location: HierarchicalLocation = InSubsystem) extends Config((site, here, up) => {
+  case TilesLocated(`location`) => up(TilesLocated(location), site) map {
+    case tp: ShuttleTileAttachParams => tp.copy(tileParams = tp.tileParams.copy(
+      core = tp.tileParams.core.copy(vcfgPairs = true)
+    ))
+    case other => other
+  }
+})
+
 class WithShuttleDebugROB extends Config((site, here, up) => {
   case TilesLocated(loc) => up(TilesLocated(loc), site) map {
     case tp: ShuttleTileAttachParams => tp.copy(tileParams = tp.tileParams.copy(
