@@ -333,8 +333,8 @@ class ShuttleCore(tile: ShuttleTile, edge: TLEdgeOut)(implicit p: Parameters) ex
     }
     rrd_uops(i).bits.rs2_data := Mux(rs2 === 0.U, 0.U, rs2_data)
 
-    val rs1_w0_hit = rrd_irf_writes(0).valid && rrd_irf_writes(0).bits === rs1
-    val rs2_w0_hit = rrd_irf_writes(0).valid && rrd_irf_writes(0).bits === rs2
+    val rs1_w0_hit = rrd_irf_writes(0).valid && rrd_irf_writes(0).bits === rs1 && ctrl.rxs1
+    val rs2_w0_hit = rrd_irf_writes(0).valid && rrd_irf_writes(0).bits === rs2 && ctrl.rxs2
 
     val memalu_will_be_latealu = mem_uops_reg(i).valid && mem_uops_reg(i).bits.uses_latealu
 
@@ -633,10 +633,18 @@ class ShuttleCore(tile: ShuttleTile, edge: TLEdgeOut)(implicit p: Parameters) ex
 
   val ex_dmem_structural_hazard = io.dmem.req.valid && !io.dmem.req.ready
 
+  // A memalu op entering MEM while a latealu op of the same lane enters WB would lose
+  // mem_alus(i-1) to it; the rrd check misses this once an EX stall splits the two packets.
+  val ex_memalu_latealu_hazard = if (enableLateALU) (1 until retireWidth).map { i =>
+    ex_uops_reg(i).valid && ex_uops_reg(i).bits.uses_memalu &&
+      com_uops_reg(i).valid && com_uops_reg(i).bits.uses_latealu
+  }.reduce(_||_) else false.B
+
   ex_stall := ex_uops_reg.map(_.valid).reduce(_||_) && (
     ex_vec_hazard ||
     ex_fcsr_data_hazard ||
     ex_dmem_structural_hazard ||
+    ex_memalu_latealu_hazard ||
     ex_fp_data_hazard.reduce(_||_)
   )
 
