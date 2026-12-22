@@ -1050,7 +1050,7 @@ class ShuttleCore(tile: ShuttleTile, edge: TLEdgeOut)(implicit p: Parameters) ex
 
   csr.io.rw.addr := Mux(com_uops_reg(0).valid, com_uops_reg(0).bits.inst(31,20), 0.U)
   csr.io.rw.cmd := CSR.maskCmd(com_uops_reg(0).valid && !com_uops_reg(0).bits.xcpt,
-    com_uops_reg(0).bits.ctrl.csr)
+    Mux(com_uops_reg(0).bits.csr_ren, CSR.R, com_uops_reg(0).bits.ctrl.csr))
   csr.io.rw.wdata := com_uops_reg(0).bits.wdata.bits
   when (com_uops_reg(0).bits.ctrl.csr =/= CSR.N) {
     com_uops(0).bits.wdata.valid := true.B
