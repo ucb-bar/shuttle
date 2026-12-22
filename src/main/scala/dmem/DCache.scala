@@ -511,7 +511,7 @@ class ShuttleDCacheModule(outer: ShuttleDCache) extends LazyModuleImp(outer)
   val uncache_resp = Wire(Valid(new ShuttleDMemResp))
   uncache_resp.bits := mshrs.io.resp.bits
   uncache_resp.valid := mshrs.io.resp.valid
-  mshrs.io.resp.ready := RegNext(!s1_valid && !s1_replay_valid)
+  mshrs.io.resp.ready := RegNext(!s1_valid_masked && !s1_replay_valid)
 
   io.s2_nack := s2_valid && s2_nack
   io.resp := Mux(mshrs.io.resp.ready, uncache_resp, cache_resp)
