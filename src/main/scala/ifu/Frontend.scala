@@ -108,6 +108,11 @@ class ShuttleFrontendModule(outer: ShuttleFrontend) extends LazyModuleImp(outer)
   io.ptw <> tlb.io.ptw
   val btb = Module(new ShuttleBTB)
   val ras = Reg(Vec(btbParams.nRAS, UInt(vaddrBitsExtended.W)))
+  // An entry that was never written holds whatever the flops reset to, so
+  // predicting a return from it fetches down a wrong path at an arbitrary
+  // address -- out onto the bus, if that lands in an executable region (as
+  // the off-chip window is). Only written entries predict.
+  val ras_valid = RegInit(VecInit(Seq.fill(btbParams.nRAS)(false.B)))
   // TODO add RAS
   btb.io.flush := false.B
   btb.io.btb_update := io.cpu.btb_update
@@ -215,7 +220,7 @@ class ShuttleFrontendModule(outer: ShuttleFrontend) extends LazyModuleImp(outer)
   val f2_do_redirect = WireInit(false.B)
   val f2_redirect_bridx = WireInit(0.U(log2Ceil(fetchWidth).W))
   val f2_predicted_target = Mux(f2_do_redirect,
-    Mux(f2_do_ret, ras(s2_ras_head), f2_f1_predicted_target),
+    Mux(f2_do_ret && ras_valid(s2_ras_head), ras(s2_ras_head), f2_f1_predicted_target),
     f2_next_fetch)
 
 
@@ -238,6 +243,7 @@ class ShuttleFrontendModule(outer: ShuttleFrontend) extends LazyModuleImp(outer)
     val idx = Mux(io.cpu.ras_update.valid, io.cpu.ras_update.bits.head, RegNext(ras_write_idx))
     val addr = Mux(io.cpu.ras_update.valid, io.cpu.ras_update.bits.addr, RegNext(ras_write_addr))
     ras(idx) := addr
+    ras_valid(idx) := true.B
   }
 
   // Tracks trailing 16b of previous fetch packet
