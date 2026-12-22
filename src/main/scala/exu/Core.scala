@@ -329,7 +329,7 @@ class ShuttleCore(tile: ShuttleTile, edge: TLEdgeOut)(implicit p: Parameters) ex
     val (rd_older_hazard , _)        = bypass(int_bypasses, rd , isboard(rd) , 0.U(1.W))
     rrd_uops(i).bits.rs1_data := Mux(rs1 === 0.U, 0.U, rs1_data)
     when (rrd_uops(i).bits.xcpt && rrd_uops(i).bits.xcpt_cause === Causes.illegal_instruction.U) {
-      rrd_uops(i).bits.rs1_data := io.imem.resp(i).bits.raw_inst
+      rrd_uops(i).bits.rs1_data := Mux(io.imem.resp(i).bits.rvc, io.imem.resp(i).bits.raw_inst(15,0), io.imem.resp(i).bits.raw_inst)
     }
     rrd_uops(i).bits.rs2_data := Mux(rs2 === 0.U, 0.U, rs2_data)
 
