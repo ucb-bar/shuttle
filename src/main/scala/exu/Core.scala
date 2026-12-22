@@ -751,7 +751,7 @@ class ShuttleCore(tile: ShuttleTile, edge: TLEdgeOut)(implicit p: Parameters) ex
       io.imem.redirect_flush := true.B
       io.imem.redirect_pc := mem_brjmp_npc
     }
-    when (mem_brjmp_oh(i) && mem_uops_reg(i).bits.ctrl.jalr) {
+    when (mem_brjmp_oh(i) && mem_uops_reg(i).bits.ctrl.jalr && !uop.xcpt) {
       com_uops_reg(i).bits.wdata.valid := true.B
       com_uops_reg(i).bits.wdata.bits := Sext(mem_brjmp_target.asUInt, 64)
     }
@@ -761,7 +761,7 @@ class ShuttleCore(tile: ShuttleTile, edge: TLEdgeOut)(implicit p: Parameters) ex
       }
     }
     if (i == 0) {
-      when (mem_uops_reg(i).valid && ctrl.fp && ctrl.wxd) {
+      when (mem_uops_reg(i).valid && ctrl.fp && ctrl.wxd && !uop.xcpt) {
         com_uops_reg(i).bits.wdata.valid := true.B
         com_uops_reg(i).bits.wdata.bits := fp_pipe.io.s1_fpiu_toint
       }
