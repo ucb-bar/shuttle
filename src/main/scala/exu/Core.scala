@@ -274,7 +274,7 @@ class ShuttleCore(tile: ShuttleTile, edge: TLEdgeOut)(implicit p: Parameters) ex
       when (io.imem.resp(i).bits.xcpt) {
         rrd_uops(i).bits.ctrl.sel_alu1 := A1_PC
         rrd_uops(i).bits.ctrl.sel_alu2 := Mux(io.imem.resp(i).bits.edge_inst, A2_SIZE, A2_ZERO)
-        when (io.imem.resp(i).bits.edge_inst) { ex_uops_reg(i).bits.rvc := true.B }
+        when (io.imem.resp(i).bits.edge_inst && !ex_stall) { ex_uops_reg(i).bits.rvc := true.B }
       }
     }
   }
