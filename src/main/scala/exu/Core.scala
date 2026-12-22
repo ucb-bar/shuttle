@@ -159,6 +159,7 @@ class ShuttleCore(tile: ShuttleTile, edge: TLEdgeOut)(implicit p: Parameters) ex
   io.imem.redirect_val := false.B
   io.imem.redirect_flush := false.B
   io.imem.flush_icache := false.B
+  io.imem.backend_empty := !(ex_bsy || mem_bsy || com_bsy)
 
   // rrd
   rrd_uops := io.imem.resp

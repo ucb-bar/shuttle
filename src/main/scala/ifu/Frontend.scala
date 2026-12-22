@@ -77,6 +77,7 @@ class ShuttleFrontendIO(implicit p: Parameters) extends CoreBundle()(p) {
   val flush_icache = Output(Bool())
   val resp = Flipped(Vec(retireWidth, Decoupled(new ShuttleUOP)))
   val peek = Flipped(Vec(retireWidth, Valid(new ShuttleUOP)))
+  val backend_empty = Output(Bool()) // no instruction in EX, MEM or COM
 
   val btb_update = Valid(new ShuttleBTBUpdate)
   val bht_update = Valid(new BHTUpdate)
@@ -356,6 +357,12 @@ class ShuttleFrontendModule(outer: ShuttleFrontend) extends LazyModuleImp(outer)
   io.cpu.resp <> fb.io.deq
   io.cpu.peek := fb.io.peek
   fb.io.clear := false.B
+
+  // Refill from uncacheable (possibly non-idempotent) memory only when the fetch is no longer speculative.
+  // The fetch is retried until all older instructions have left the pipeline.
+  when (!s2_tlb_resp.cacheable && (fb.io.deq(0).valid || !io.cpu.backend_empty)) {
+    icache.io.s2_kill := true.B
+  }
 
   when (io.cpu.redirect_flush) {
     fb.io.clear := true.B
