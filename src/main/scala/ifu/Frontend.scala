@@ -77,7 +77,7 @@ class ShuttleFrontendIO(implicit p: Parameters) extends CoreBundle()(p) {
   val flush_icache = Output(Bool())
   val resp = Flipped(Vec(retireWidth, Decoupled(new ShuttleUOP)))
   val peek = Flipped(Vec(retireWidth, Valid(new ShuttleUOP)))
-  val backend_empty = Output(Bool()) // no instruction in EX, MEM or COM
+  val backend_empty = Output(Bool()) // no instruction in EX, MEM, COM or the vector unit
 
   val btb_update = Valid(new ShuttleBTBUpdate)
   val bht_update = Valid(new BHTUpdate)
