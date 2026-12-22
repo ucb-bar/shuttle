@@ -55,7 +55,7 @@ case class ShuttleCoreParams(
   val nLocalInterrupts: Int = 0
   val nPMPs: Int = 0
   val nPerfCounters: Int = 0
-  val pmpGranularity: Int = 4
+  val pmpGranularity: Int = 4096 // the PTW fragments superpages with mixed PMAs, as the DTLB has one PMA result per entry
   val scontextWidth: Int = 0
   val useAtomics: Boolean = true
   val useAtomicsOnlyForIO: Boolean = false
