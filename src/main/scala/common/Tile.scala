@@ -311,8 +311,9 @@ class ShuttleTileModuleImp(outer: ShuttleTile) extends BaseTileModuleImp(outer)
     dcachePorts(0).s1_paddr := RegEnable(ptw.io.mem.req.bits.addr, ptw.io.mem.req.valid)
     dcachePorts(0).s1_kill := ptw.io.mem.s1_kill
     dcachePorts(0).s1_data := ptw.io.mem.s1_data
-    ptw.io.mem.s2_nack := dcachePorts(0).s2_nack
-    dcachePorts(0).s2_kill := ptw.io.mem.s2_kill
+    // the D$ does not check PMAs, so kill illegal PTW accesses here
+    ptw.io.mem.s2_nack := dcachePorts(0).s2_nack && !ptw.io.mem.s2_xcpt.ae.ld
+    dcachePorts(0).s2_kill := ptw.io.mem.s2_kill || ptw.io.mem.s2_xcpt.ae.ld
 
     ptw.io.mem.resp.valid := dcachePorts(0).resp.valid
     ptw.io.mem.resp.bits := DontCare
