@@ -121,6 +121,7 @@ class ShuttleCore(tile: ShuttleTile, edge: TLEdgeOut)(implicit p: Parameters) ex
   val ex_bsy = ex_uops_reg.map(_.valid).reduce(_||_)
   val mem_bsy = mem_uops_reg.map(_.valid).reduce(_||_)
   val com_bsy = com_uops_reg.map(_.valid).reduce(_||_)
+  val vec_bsy = io.vector.map(v => v.backend_busy || v.trap_check_busy).getOrElse(false.B)
 
   val com_retire = Wire(Vec(retireWidth, Bool()))
 
@@ -159,6 +160,7 @@ class ShuttleCore(tile: ShuttleTile, edge: TLEdgeOut)(implicit p: Parameters) ex
   io.imem.redirect_val := false.B
   io.imem.redirect_flush := false.B
   io.imem.flush_icache := false.B
+  io.imem.backend_empty := !(ex_bsy || mem_bsy || com_bsy || vec_bsy)
 
   // rrd
   rrd_uops := io.imem.resp
@@ -416,7 +418,6 @@ class ShuttleCore(tile: ShuttleTile, edge: TLEdgeOut)(implicit p: Parameters) ex
   for (i <- 0 until retireWidth) {
     val uop = rrd_uops(i).bits
     val ctrl = uop.ctrl
-    val vec_bsy = io.vector.map(v => v.backend_busy || v.trap_check_busy).getOrElse(false.B)
     val amo_fence = ctrl.amo && uop.inst(26,25) =/= 0.U
     val rrd_fence_stall = (i == 0).B && ((uop.system_insn || ctrl.fence || uop.sfence || ctrl.fence_i || amo_fence) &&
       (ex_bsy || mem_bsy || com_bsy || isboard_bsy || fsboard_bsy || !io.dmem.ordered || io.rocc.busy || vec_bsy))
