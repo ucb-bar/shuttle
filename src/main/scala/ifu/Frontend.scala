@@ -244,6 +244,8 @@ class ShuttleFrontendModule(outer: ShuttleFrontend) extends LazyModuleImp(outer)
   val f2_prev_half = Reg(UInt(16.W))
   // Tracks if last fetchpacket contained a half-inst
   val f2_prev_is_half = RegInit(false.B)
+  // Unlike s2_xcpt, also set when the packet is replayed
+  val f2_xcpt = s2_tlb_resp.pf.inst || s2_tlb_resp.ae.inst
 
   val f2_fetch_bundle = Wire(new ShuttleFetchBundle)
   f2_fetch_bundle            := DontCare
@@ -311,7 +313,8 @@ class ShuttleFrontendModule(outer: ShuttleFrontend) extends LazyModuleImp(outer)
       val expanded = ExpandRVC(inst)
       f2_fetch_bundle.insts(i)     := inst
       f2_fetch_bundle.exp_insts(i) := expanded
-      valid := !((f2_inst_mask(i-1) && !isRVC(f2_fetch_bundle.insts(i-1))) || !isRVC(inst))
+      // A faulting packet has no second half to wait for: this slot reports the fault
+      valid := !((f2_inst_mask(i-1) && !isRVC(f2_fetch_bundle.insts(i-1))) || (!isRVC(inst) && !f2_xcpt))
     } else {
       val inst = icache_data(i*16+32-1,i*16)
       val expanded = ExpandRVC(inst)
@@ -333,7 +336,7 @@ class ShuttleFrontendModule(outer: ShuttleFrontend) extends LazyModuleImp(outer)
     s0_is_replay := s2_valid && icache.io.resp.valid
     f1_clear := true.B
   } .elsewhen (s2_valid && f3_ready) {
-    f2_prev_is_half := f2_fetch_bundle.end_half.valid && !f2_do_redirect
+    f2_prev_is_half := f2_fetch_bundle.end_half.valid && !f2_do_redirect && !f2_xcpt
     f2_prev_half    := f2_fetch_bundle.end_half.bits
     when ((s1_valid && (s1_vpc =/= f2_predicted_target)) || !s1_valid) {
       f1_clear := true.B
