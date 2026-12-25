@@ -943,7 +943,11 @@ class ShuttleCore(tile: ShuttleTile, edge: TLEdgeOut)(implicit p: Parameters) ex
     com_uops(0).bits.wdata.bits := mul.io.resp.bits.data
   }
 
-  val com_rocc_valid = com_uops_reg(0).valid && com_uops_reg(0).bits.ctrl.rocc
+  // Only send the command of an instruction that retires this cycle, as for the FP divider above. A RoCC instruction
+  // that reaches commit with an exception or an interrupt is not retired: its command would change the state of the
+  // accelerator once more than the program does, and the response would land in x[rd] during the trap handler.
+  val com_rocc_valid = com_uops_reg(0).valid && com_uops_reg(0).bits.ctrl.rocc &&
+    !com_uops(0).bits.xcpt && !com_uops(0).bits.needs_replay && !kill_com(0)
   val com_rocc_uop = com_uops_reg(0)
   io.rocc.cmd.valid := false.B
   io.rocc.cmd.bits := DontCare
