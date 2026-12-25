@@ -476,7 +476,12 @@ class ShuttleDCacheModule(outer: ShuttleDCache) extends LazyModuleImp(outer)
   val s2_nack_victim = s2_hit && mshrs.io.secondary_miss
   val s2_nack_miss = !s2_hit && !mshrs.io.req.ready
   val s2_nack_probe = !s2_hit && ShiftRegister(prober.io.meta_read.fire, 2)
-  val s2_nack = s2_nack_hit || s2_nack_victim || s2_nack_miss || s2_nack_probe
+  // LRs and SCs wait while an earlier LR is in a miss handler, because its replay sets the reservation
+  val lr_pending = RegInit(false.B)
+  when (s2_valid_masked && s2_lr) { lr_pending := !s2_hit }
+  when (s2_replay_valid && s2_replay_lr) { lr_pending := false.B }
+  val s2_nack_lrsc = (s2_lr || s2_sc) && lr_pending
+  val s2_nack = s2_nack_hit || s2_nack_victim || s2_nack_miss || s2_nack_probe || s2_nack_lrsc
   s2_valid_masked := s2_valid && !s2_nack && !io.s2_kill
 
   val cache_resp = Wire(Valid(new ShuttleDMemResp))
