@@ -1097,6 +1097,12 @@ class ShuttleCore(tile: ShuttleTile, edge: TLEdgeOut)(implicit p: Parameters) ex
         com_uops(i).bits.needs_replay := true.B
       }
     }
+    when (io.vector.get.com.block_all) {
+      // These do not look at needs_replay
+      fp_pipe.io.s2_kill := true.B
+      div.io.req.valid := false.B
+      csr.io.rw.cmd := CSR.N
+    }
     when (io.vector.get.com.internal_replay) {
       kill_com(0) := true.B
       com_uops.tail.foreach(_.bits.needs_replay := true.B)
@@ -1133,7 +1139,8 @@ class ShuttleCore(tile: ShuttleTile, edge: TLEdgeOut)(implicit p: Parameters) ex
     fp_com_bypasses(i).data := DontCare
   }
 
-  when (com_uops_reg(0).valid && com_uops_reg(0).bits.uses_fp && com_uops_reg(0).bits.fp_ctrl.toint && !com_uops_reg(0).bits.xcpt) {
+  when (com_uops_reg(0).valid && com_uops_reg(0).bits.uses_fp && com_uops_reg(0).bits.fp_ctrl.toint && !com_uops_reg(0).bits.xcpt &&
+    !com_uops(0).bits.needs_replay) {
     csr.io.fcsr_flags.valid := true.B
     csr_fcsr_flags(0) := com_uops_reg(0).bits.fexc
   }
