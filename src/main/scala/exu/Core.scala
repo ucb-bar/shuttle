@@ -409,6 +409,13 @@ class ShuttleCore(tile: ShuttleTile, edge: TLEdgeOut)(implicit p: Parameters) ex
   }
 
   val fsboard_bsy = Wire(Bool())
+  // Memory instructions wait behind an atomic with the acquire bit until it is done
+  val rrd_mem_bsy = ex_bsy || mem_bsy || com_bsy || !io.dmem.ordered
+  val rrd_acquire_bsy = RegInit(false.B)
+  when (!rrd_mem_bsy) { rrd_acquire_bsy := false.B }
+  when (rrd_uops(0).valid && !rrd_stall(0) && rrd_uops(0).bits.ctrl.amo && rrd_uops(0).bits.inst(26)) {
+    rrd_acquire_bsy := true.B
+  }
   var stall_due_to_older = false.B
   var rrd_found_mem = false.B
   var rrd_found_setvcfg = false.B
@@ -444,6 +451,7 @@ class ShuttleCore(tile: ShuttleTile, edge: TLEdgeOut)(implicit p: Parameters) ex
     rrd_stall(i) := (
       (rrd_stall_data(i))                      ||
       (rrd_fence_stall)                        ||
+      (rrd_acquire_bsy && rrd_mem_bsy && (ctrl.mem || ctrl.vec || ctrl.rocc)) ||
       (rrd_rocc_stall)                         ||
       (is_pipe0 && (i != 0).B)                 ||
       (rrd_found_mem && ctrl.mem)              ||
