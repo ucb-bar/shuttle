@@ -258,9 +258,12 @@ class ShuttleDCacheModule(outer: ShuttleDCache) extends LazyModuleImp(outer)
   val (s2_replay_lr, s2_replay_sc) = (s2_replay_req.cmd === M_XLR, s2_replay_req.cmd === M_XSC)
   val s2_lrsc_addr_match = lrsc_valid && lrsc_addr === (s2_req.addr >> blockOffBits)
   val s2_sc_fail = s2_sc && !s2_lrsc_addr_match
-  val s2_replay_sc_fail = s2_replay_sc
+  // An SC to a clean line it may write misses only to set the dirty bit. It
+  // keeps the reservation, which holds off probes, and succeeds on replay.
+  val s2_sc_upgrade = s2_sc && s2_lrsc_addr_match && s2_tag_match && s2_has_permission && !s2_hit
+  val s2_replay_sc_fail = s2_replay_sc && !(lrsc_valid && lrsc_addr === (s2_replay_req.addr >> blockOffBits))
   when (lrsc_count > 0.U) { lrsc_count := lrsc_count - 1.U }
-  when (s2_valid_masked && s2_lr) {
+  when (s2_valid_masked && s2_lr && s2_hit) {
     lrsc_count := (lrscCycles - 1).U
     lrsc_addr := s2_req.addr >> blockOffBits
   }
@@ -268,7 +271,7 @@ class ShuttleDCacheModule(outer: ShuttleDCache) extends LazyModuleImp(outer)
     lrsc_count := (lrscCycles - 1).U
     lrsc_addr := s2_replay_req.addr >> blockOffBits
   }
-  when (s2_valid_masked && lrsc_count > 0.U) {
+  when (s2_valid_masked && lrsc_count > 0.U && !s2_sc_upgrade) {
     lrsc_count := 0.U
   }
   when (s2_replay_valid && lrsc_count > 0.U) {
