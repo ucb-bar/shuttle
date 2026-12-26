@@ -213,10 +213,11 @@ class ShuttleDCacheModule(outer: ShuttleDCache) extends LazyModuleImp(outer)
   val stall_ctr = RegInit(0.U(2.W))
   val force_stall = WireInit(false.B)
   val stall_cpu = stall_ctr === ~(0.U(2.W)) || io.s2_nack
-  when (io.req.valid && force_stall) {
-    stall_ctr := stall_ctr + 1.U
-  }.otherwise {
+  // Once the counter is full, stall the core until the blocked access gets its port
+  when (!force_stall) {
     stall_ctr := 0.U
+  }.elsewhen (!stall_ctr.andR) {
+    stall_ctr := stall_ctr + 1.U
   }
   // tag read for new requests
   meta.io.read(1).valid := io.req.valid && !stall_cpu
