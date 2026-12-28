@@ -45,7 +45,7 @@ case class ShuttleCoreParams(
   val haveCFlush: Boolean = false
   val haveFSDirty: Boolean = true
   val instBits: Int = 16
-  def lrscCycles: Int = 30
+  def lrscCycles: Int = 96 // worst case is 13 mispredicted jumps (5 to 7 cycles each) + slop
   val mcontextWidth: Int = 0
   val misaWritable: Boolean = false
   val mtvecInit: Option[BigInt] = Some(BigInt(0))
