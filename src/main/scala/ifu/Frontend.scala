@@ -265,12 +265,15 @@ class ShuttleFrontendModule(outer: ShuttleFrontend) extends LazyModuleImp(outer)
   def isBr(exp_inst: UInt)  = exp_inst(6,0) === Instructions.BEQ.value.asUInt(6,0)
 
   val icache_data  = icache.io.resp.bits
+  // Set by a jump without a predicted target until the next redirect. The fetch goes on with the
+  // next packet, whose first half-word may belong to an instruction that started before
+  val f2_half_unknown = RegInit(false.B)
   var redir_found = false.B
   for (i <- 0 until fetchWidth) {
     val valid = Wire(Bool())
     f2_inst_mask(i) := s2_valid && f2_fetch_mask(i) && valid && !redir_found
     f2_fetch_bundle.pcs(i) := f2_aligned_pc + (i << 1).U - ((f2_fetch_bundle.edge_inst && (i == 0).B) << 1)
-    when (!valid && s2_btb_resp.valid && s2_btb_resp.bits.bridx === i.U) {
+    when (!valid && s2_btb_resp.valid && s2_btb_resp.bits.bridx === i.U && !f2_half_unknown) {
       btb.io.flush := true.B
     }
     f2_call_mask(i) := isCall(f2_fetch_bundle.exp_insts(i))
@@ -335,6 +338,9 @@ class ShuttleFrontendModule(outer: ShuttleFrontend) extends LazyModuleImp(outer)
   } .elsewhen (s2_valid && f3_ready) {
     f2_prev_is_half := f2_fetch_bundle.end_half.valid && !f2_do_redirect
     f2_prev_half    := f2_fetch_bundle.end_half.bits
+    when (f2_do_redirect) {
+      f2_half_unknown := !(f2_do_ret || (s2_btb_resp.valid && s2_btb_resp.bits.taken))
+    }
     when ((s1_valid && (s1_vpc =/= f2_predicted_target)) || !s1_valid) {
       f1_clear := true.B
 
@@ -361,6 +367,7 @@ class ShuttleFrontendModule(outer: ShuttleFrontend) extends LazyModuleImp(outer)
     fb.io.clear := true.B
     f2_clear    := true.B
     f2_prev_is_half := false.B
+    f2_half_unknown := false.B
     f1_clear    := true.B
 
     s0_valid     := io.cpu.redirect_val
@@ -378,6 +385,7 @@ class ShuttleFrontendModule(outer: ShuttleFrontend) extends LazyModuleImp(outer)
     fb.io.clear := true.B
     f2_clear    := true.B
     f2_prev_is_half := false.B
+    f2_half_unknown := false.B
     f1_clear    := true.B
     jump_to_reset := false.B
   }
