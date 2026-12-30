@@ -214,8 +214,9 @@ class ShuttleFrontendModule(outer: ShuttleFrontend) extends LazyModuleImp(outer)
 
   val f2_do_redirect = WireInit(false.B)
   val f2_redirect_bridx = WireInit(0.U(log2Ceil(fetchWidth).W))
+  val f2_ras_top = WireInit(ras(s2_ras_head))
   val f2_predicted_target = Mux(f2_do_redirect,
-    Mux(f2_do_ret, ras(s2_ras_head), f2_f1_predicted_target),
+    Mux(f2_do_ret, f2_ras_top, f2_f1_predicted_target),
     f2_next_fetch)
 
 
@@ -234,10 +235,17 @@ class ShuttleFrontendModule(outer: ShuttleFrontend) extends LazyModuleImp(outer)
     }
   }
 
-  when (io.cpu.ras_update.valid || (RegNext(ras_write_val && !io.cpu.redirect_val) && !io.cpu.redirect_val) ) {
-    val idx = Mux(io.cpu.ras_update.valid, io.cpu.ras_update.bits.head, RegNext(ras_write_idx))
-    val addr = Mux(io.cpu.ras_update.valid, io.cpu.ras_update.bits.addr, RegNext(ras_write_addr))
+  val ras_push_val = RegNext(ras_write_val && !io.cpu.redirect_val)
+  val ras_push_idx = RegNext(ras_write_idx)
+  val ras_push_addr = RegNext(ras_write_addr)
+  when (io.cpu.ras_update.valid || (ras_push_val && !io.cpu.redirect_val) ) {
+    val idx = Mux(io.cpu.ras_update.valid, io.cpu.ras_update.bits.head, ras_push_idx)
+    val addr = Mux(io.cpu.ras_update.valid, io.cpu.ras_update.bits.addr, ras_push_addr)
     ras(idx) := addr
+  }
+  // A ret in the first packet of a function is in F2 while the call before it writes the RAS
+  when (ras_push_val && ras_push_idx === s2_ras_head) {
+    f2_ras_top := ras_push_addr
   }
 
   // Tracks trailing 16b of previous fetch packet
