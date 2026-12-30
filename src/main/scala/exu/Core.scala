@@ -698,7 +698,8 @@ class ShuttleCore(tile: ShuttleTile, edge: TLEdgeOut)(implicit p: Parameters) ex
 
   io.imem.ras_update.valid := mem_brjmp_call && mem_brjmp_val
   io.imem.ras_update.bits.head := Mux(mem_brjmp_uop.ras_head === (mem_brjmp_uop.nRAS-1).U, 0.U, mem_brjmp_uop.ras_head + 1.U)
-  io.imem.ras_update.bits.addr := mem_brjmp_uop.wdata.bits
+  // The link address. For a jalr, wdata holds the target of the jump
+  io.imem.ras_update.bits.addr := Mux(mem_brjmp_ctrl.jalr, mem_brjmp_target.asUInt, mem_brjmp_uop.wdata.bits)
 
   io.imem.redirect_pc := mem_brjmp_npc
   io.imem.redirect_ras_head := Mux(mem_brjmp_call, Mux(mem_brjmp_uop.ras_head === (mem_brjmp_uop.nRAS-1).U, 0.U, mem_brjmp_uop.ras_head + 1.U),
