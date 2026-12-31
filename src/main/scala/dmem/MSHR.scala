@@ -141,7 +141,12 @@ class ShuttleDCacheMSHR(id: Int)(implicit edge: TLEdgeOut, p: Parameters) extend
   val meta_hazard = RegInit(0.U(2.W))
   when (meta_hazard =/= 0.U) { meta_hazard := meta_hazard + 1.U }
   when (io.meta_write.fire) { meta_hazard := 1.U }
-  io.probe_rdy := !(state =/= s_invalid && probe_idx_match) || (!state.isOneOf(states_before_refill) && meta_hazard === 0.U)
+  // Once a store or upgrade is past its refill, a probe must wait for the MSHR
+  // to finish: its tag write can stall behind loads, and a probe before that
+  // write would see the line clean and drop the store. Waiting on the L2
+  // (s_refill_req, s_refill_resp), probes must go ahead or both sides deadlock.
+  io.probe_rdy := !(state =/= s_invalid && probe_idx_match) ||
+    (state.isOneOf(s_refill_req, s_refill_resp) && meta_hazard === 0.U)
 
   io.meta_write.valid := state.isOneOf(s_meta_write_req, s_meta_clear)
   io.meta_write.bits.idx := req_idx
